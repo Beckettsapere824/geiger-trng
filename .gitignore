@@ -1,0 +1,5 @@
+# Raw pulse logs can reproduce generated output — never commit them.
+*.csv
+pulses*.txt
+__pycache__/
+*.pyc
