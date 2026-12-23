@@ -37,9 +37,13 @@ static const int PULSE_EDGE = FALLING;
 // intervals (seconds) and still below typical source intervals.
 static const uint32_t DEBOUNCE_US = 1000;
 
-// Set to INPUT_PULLUP only if your pulse output is open-collector/open-drain
-// and needs a pull-up. The common RadiationD VIN output is weak; plain INPUT
-// is the safer default for that board.
+// Board versions differ here, and published schematics/tutorials conflict:
+// some RadiationD/CAJOE VIN outputs are open-collector (only pull LOW, need
+// a pull-up to idle HIGH), others drive the pulse through a large series
+// resistor (an internal pull-up then prevents the pin ever going LOW).
+// Start with plain INPUT. If the board clicks but no rows appear, flip this
+// one line to INPUT_PULLUP and re-upload; one of the two will match your
+// board. Measuring the idle voltage on VIN settles it directly.
 static const uint8_t PIN_MODE = INPUT;
 // ---------------------------------------------------------------------
 
