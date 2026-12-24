@@ -1,138 +1,101 @@
 /*
-  Geiger pulse logger for Arduino Uno/Nano and ESP32 (Arduino core).
+  Geiger pulse logger for Arduino Uno/Nano -- analog-threshold version (v2).
 
-  Wiring for the common RadiationD-v1.1 / CAJOE-style module:
-    module GND -> MCU GND
-    module 5V  -> 5V supply (Arduino 5V pin; for ESP32 use a proper 5V rail)
-    module VIN -> PULSE_PIN below (VIN is the pulse output on that board,
-                  despite the misleading silkscreen)
+  Why analog: on site 2026-12-24 the counter's J1 pulse output did not idle
+  at a clean 0V. With a digital interrupt pin (D2, RISING) the floating /
+  noisy idle level crossed the digital threshold >1000 times per second,
+  flooding the log with ~1 ms intervals that were not decay pulses
+  (pulling the signal wire stopped the flood, so the crossings came in on
+  the wire). This version samples the actual voltage on A0 and only counts
+  a pulse when the voltage clearly exceeds 2.5 V, then requires it to fall
+  back below 1.0 V before the next pulse can count (hysteresis), with a
+  50 ms refractory period. Real pulses measured on site jump to 4.5 V
+  (the counter's 3xAA supply), so 2.5 V sits safely between idle noise
+  and a real pulse.
+
+  Wiring (counter is self-powered by its AA batteries):
+    counter J1 GND pin    -> Uno GND        (common ground, required)
+    counter J1 signal pin -> Uno A0         (NOT D2 anymore)
+    Do NOT connect Uno 5V into the counter.
+  A 10 kOhm pull-down resistor between A0 and GND is still recommended:
+  it pins the idle level to 0 V if the output is high-impedance at idle.
 
   IMPORTANT:
-  - Verify the pulse voltage and polarity for YOUR board before connecting.
-    A 5V push-pull output must not go directly into a 3.3V-only ESP32/STM32 pin.
-  - The Geiger tube clips / high-voltage section sit around 400V. Do not touch
-    them while powered, and do not probe them with a normal multimeter lead
-    unless you know exactly what you are doing.
+  - Verify the pulse voltage for YOUR board before connecting. A 5V
+    push-pull output must not go directly into a 3.3V-only pin.
+  - The Geiger tube clips / high-voltage section sit around 400V. Do not
+    touch them while powered.
 
   Serial output (115200 baud), one CSV row per accepted pulse:
     seq,timestamp_us,interval_us
   The first row has interval_us = 0 because there is no previous pulse.
+  Timestamp resolution is limited by analogRead (~100 us per sample),
+  negligible against second-scale background intervals.
 */
 
 #include <Arduino.h>
 
 // ------------------------- User configuration -------------------------
-#if defined(ESP32)
-static const uint8_t PULSE_PIN = 27;   // ESP32 GPIO27; change if needed
-#else
-static const uint8_t PULSE_PIN = 2;    // Arduino Uno/Nano D2 (interrupt pin)
-#endif
+static const uint8_t PULSE_PIN = A0;  // analog input, signal wire goes here
 
-// Most RadiationD-style boards pulse LOW. If your board pulses HIGH,
-// change FALLING to RISING.
-// Measured on site 2026-12-24: the СБМ-20 counter's J1 pulse output idles
-// at 0V and jumps to 4.5V (its 3xAA supply) on each count, so RISING.
-static const int PULSE_EDGE = RISING;
+// ADC is 10-bit against the 5V reference: 2.5 V -> 512, 1.0 V -> 205.
+static const int TRIGGER_ADC = 512;   // count a pulse above 2.5 V
+static const int REARM_ADC   = 205;   // re-arm only below 1.0 V
 
-// Ignore extra edges this soon after an accepted pulse. This suppresses
-// ringing / double-triggering. 1000 us = 1 ms, far below background-radiation
-// intervals (seconds) and still below typical source intervals.
-static const uint32_t DEBOUNCE_US = 1000;
+// Require this many consecutive samples above the trigger level, so a
+// single-sample noise spike does not count. 2 samples ~ 200 us.
+static const uint8_t CONFIRM_SAMPLES = 2;
 
-// Board versions differ here, and published schematics/tutorials conflict:
-// some RadiationD/CAJOE VIN outputs are open-collector (only pull LOW, need
-// a pull-up to idle HIGH), others drive the pulse through a large series
-// resistor (an internal pull-up then prevents the pin ever going LOW).
-// Start with plain INPUT. If the board clicks but no rows appear, flip this
-// one line to INPUT_PULLUP and re-upload; one of the two will match your
-// board. Measuring the idle voltage on VIN settles it directly.
-static const uint8_t PIN_MODE = INPUT;
+// Ignore new pulses this soon after an accepted one. 50 ms is far below
+// background intervals (seconds) and still below typical source intervals,
+// but far above ringing / noise-burst timescales.
+static const uint32_t REFRACTORY_US = 50000;
 // ---------------------------------------------------------------------
 
-static const uint8_t QUEUE_SIZE = 64;  // must be a power of two
-
-struct PulseEvent {
-  uint32_t timestamp_us;
-  uint32_t interval_us;
-};
-
-static volatile PulseEvent queue[QUEUE_SIZE];
-static volatile uint8_t queue_head = 0;  // written by ISR
-static volatile uint8_t queue_tail = 0;  // written by loop()
-static volatile uint32_t dropped_events = 0;
-
-static volatile uint32_t last_accepted_us = 0;
-static volatile bool have_last = false;
-
-#if defined(ESP32)
-void IRAM_ATTR onPulse() {
-#else
-void onPulse() {
-#endif
-  const uint32_t now = micros();
-
-  if (have_last) {
-    const uint32_t interval = now - last_accepted_us;  // unsigned: overflow-safe
-    if (interval < DEBOUNCE_US) {
-      return;
-    }
-    last_accepted_us = now;
-
-    const uint8_t next_head = (queue_head + 1) & (QUEUE_SIZE - 1);
-    if (next_head == queue_tail) {
-      dropped_events++;
-      return;
-    }
-    queue[queue_head].timestamp_us = now;
-    queue[queue_head].interval_us = interval;
-    queue_head = next_head;
-  } else {
-    have_last = true;
-    last_accepted_us = now;
-
-    const uint8_t next_head = (queue_head + 1) & (QUEUE_SIZE - 1);
-    if (next_head == queue_tail) {
-      dropped_events++;
-      return;
-    }
-    queue[queue_head].timestamp_us = now;
-    queue[queue_head].interval_us = 0;
-    queue_head = next_head;
-  }
-}
+static uint32_t seq = 0;
+static uint32_t last_pulse_us = 0;
+static bool have_last = false;
+static bool armed = true;
+static uint8_t above_count = 0;
 
 void setup() {
   Serial.begin(115200);
-  pinMode(PULSE_PIN, PIN_MODE);
-  attachInterrupt(digitalPinToInterrupt(PULSE_PIN), onPulse, PULSE_EDGE);
+  pinMode(PULSE_PIN, INPUT);
 
   // CSV header. Lines starting with '#' are comments for the Python script.
-  Serial.println("# geiger_pulse_logger v1");
+  Serial.println("# geiger_pulse_logger v2 analog threshold 2.5V on A0");
   Serial.println("seq,timestamp_us,interval_us");
 }
 
 void loop() {
-  static uint32_t seq = 0;
-  static uint32_t last_reported_dropped = 0;
+  const int adc = analogRead(PULSE_PIN);
+  const uint32_t now = micros();
 
-  while (queue_tail != queue_head) {
-    PulseEvent event;
-    noInterrupts();
-    event.timestamp_us = queue[queue_tail].timestamp_us;
-    event.interval_us = queue[queue_tail].interval_us;
-    queue_tail = (queue_tail + 1) & (QUEUE_SIZE - 1);
-    interrupts();
-
-    Serial.print(seq++);
-    Serial.print(',');
-    Serial.print(event.timestamp_us);
-    Serial.print(',');
-    Serial.println(event.interval_us);
+  if (!armed) {
+    // Wait for the voltage to fall back near idle before counting again,
+    // and enforce the refractory period.
+    if (adc < REARM_ADC && (!have_last || now - last_pulse_us >= REFRACTORY_US)) {
+      armed = true;
+      above_count = 0;
+    }
+    return;
   }
 
-  if (dropped_events != last_reported_dropped) {
-    last_reported_dropped = dropped_events;
-    Serial.print("# dropped_events=");
-    Serial.println(last_reported_dropped);
+  if (adc > TRIGGER_ADC) {
+    above_count++;
+    if (above_count >= CONFIRM_SAMPLES) {
+      const uint32_t interval = have_last ? (now - last_pulse_us) : 0;
+      Serial.print(seq++);
+      Serial.print(',');
+      Serial.print(now);
+      Serial.print(',');
+      Serial.println(interval);
+      last_pulse_us = now;
+      have_last = true;
+      armed = false;
+      above_count = 0;
+    }
+  } else {
+    above_count = 0;
   }
 }
