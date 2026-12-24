@@ -30,7 +30,9 @@ static const uint8_t PULSE_PIN = 2;    // Arduino Uno/Nano D2 (interrupt pin)
 
 // Most RadiationD-style boards pulse LOW. If your board pulses HIGH,
 // change FALLING to RISING.
-static const int PULSE_EDGE = FALLING;
+// Measured on site 2026-12-24: the СБМ-20 counter's J1 pulse output idles
+// at 0V and jumps to 4.5V (its 3xAA supply) on each count, so RISING.
+static const int PULSE_EDGE = RISING;
 
 // Ignore extra edges this soon after an accepted pulse. This suppresses
 // ringing / double-triggering. 1000 us = 1 ms, far below background-radiation
