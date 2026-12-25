@@ -1,190 +1,103 @@
-# 盖革计数器真随机数小项目 — 明天照着做
+# Geiger Counter True Random Number Generator （盖革计数器真随机数）
 
-## 一句话结论
+A true-random demo built from radioactive decay: pulse intervals from a
+Geiger counter, extracted into fair bits with the classic HotBits method.
+Built by Rick (programming) with a materials-engineering classmate
+(hardware), December 2026. **Demo only — not for real keys or seed phrases.**
 
-方向成立，而且是经典做法（HotBits 从 1996 年就在用放射性衰变生成随机比特）。
-但要修正一个说法：**固定时间窗内的计数服从泊松分布，相邻两次脉冲的间隔服从指数分布**，
-整个事件流叫泊松过程。真正随机的是衰变时刻；能不能当加密熵源，取决于采集和提取是否干净，
-不是"衰变随机"四个字自动保证的。
+## What actually worked (final setup)
 
-## 明天先确认四件事（拍照片发我也行）
+The counter is a complete handheld unit (SBM-20 board, M4011 tube, its own
+ATmega328P, OLED, buzzer, 3×AA) with **no external pulse-output pin**.
+After chasing a weak ~164 mV analog signal on an internal node for hours
+(all noise), the clean signal turned out to be the **count LED node**,
+driven by the counter's own MCU:
 
-1. 盖革计数器是什么形态：裸模块（RadiationD / CAJOE 那种蓝板 + 玻璃管）、
-   还是成品手持机（GQ GMC、FNIRSI、Bosean 这类）？型号写在壳上。
-2. 它有没有脉冲输出脚（常见标 VIN / INT / OUT / PULSE），还是只有 USB / 耳机孔 / 蜂鸣器。
-3. 两块单片机分别是什么（Arduino Uno/Nano、ESP32、STM32、树莓派 Pico……），
-   板上丝印和芯片型号拍清楚。
-4. 有没有放射源（钍钨电极、铀釉、镭表盘、烟雾报警器镅源等），还是只测本底。
-   这决定速度：本底约 12–30 CPM 时只有约 6–15 bit/min；
-   有源到 300 CPM 时约 150 bit/min。
+- Idle noise: ~20–40 mV
+- Pulse: **1.86–1.88 V**, wide enough to see clearly on an oscilloscope
+- Signal-to-noise ≈ 50× — a digital-quality signal, no amplifier,
+  comparator, potentiometer, or capacitor needed
 
-## 三条路线，按优先级
+Wiring is two lines:
 
-### 路线 A：裸模块 + 单片机（最推荐，明天大概率是这个）
-
-常见 RadiationD-v1.1 / CAJOE 板三根线：
-
-- GND → 单片机 GND
-- 5V → 5V 电源
-- VIN → 单片机中断脚（这个 VIN 名字误导人，它其实是脉冲输出，平时高、电平被拉低一下）
-
-烧 `geiger_pulse_logger.ino`（Arduino IDE 打开，选对板子和串口，上传），
-串口监视器 115200 应看到每来一个脉冲一行 CSV：
-`seq,timestamp_us,interval_us`。
-
-注意电平：Arduino 是 5V 逻辑可直连；ESP32/STM32 是 3.3V 逻辑，
-先确认脉冲脚的空闲/脉冲电压再接，5V 推挽输出要分压或电平转换，
-开漏输出则上拉到 3.3V。拿不准就先量电压、看原理图，别盲接。
-
-高压警告：管子两端夹子和升压部分约 400V，通电时别摸，断电后电容还可能带电。
-
-### 路线 B：成品手持机 + USB
-
-这类机器 USB 串口通常给的是 CPM/CPS 汇总值和历史记录，导出的 CSV 多半是
-"每秒/每分钟一个计数"，**不是每个脉冲的时间戳**。这种数据时间分辨率太粗，
-提取不出多少熵：每秒计数奇偶之类的做法又慢又偏。
-真要玩熵，得从脉冲输出、耳机孔咔哒声或 LED 闪烁那里取原始事件。
-如果机器有 3.5mm 音频输出，可以接比较器/施密特触发整形后进单片机，
-或者先录音用阈值检测时间戳（演示够用，精度和抗噪差一截）。
-
-### 路线 C：只有 CSV 文件
-
-看 CSV 里到底是什么列：
-
-- 有每个事件的时间戳或间隔 → 直接喂 `geiger_trng.py --csv`。
-- 只有每秒 CPS / 每分钟 CPM → 只能做统计演示（验证泊松分布），
-  别宣称生成了加密级随机数。
-
-## 提取算法（为什么这样写）
-
-不要直接拿间隔的最低位、取模、或跟中位数比大小当随机比特：
-死时间、定时器量化、计数率漂移、脉冲整形都会带来偏差和相关性。
-
-用间隔两两比较（HotBits 的经典方法）：
-
-- 取不重叠的相邻间隔对 (T1, T2)，每个间隔只用一次；
-- T1 < T2 输出 1，T1 > T2 输出 0，相等丢弃；
-- 比较方向逐比特交替，抵消系统性漂移。
-
-只要间隔近似独立同分布，输出比特就严格公平，**不需要知道计数率 λ**。
-代价是慢：每比特耗两个间隔，比特率 ≈ CPM / 2。
-
-攒够原始比特后可做 SHA-256 条件化（熵浓缩，不是熵创造）：
-512 个原始比特 → 256 位输出，留 2 倍余量，再转 hex / base64 / 密码字符串。
-
-## 速度估算
-
-| 计数率 | 比特率 | 攒 512 原始比特 |
-|---|---|---|
-| 20 CPM（本底） | ~10 bit/min | ~51 分钟 |
-| 100 CPM | ~50 bit/min | ~10 分钟 |
-| 300 CPM（弱源近距离） | ~150 bit/min | ~3.4 分钟 |
-| 1000 CPM | ~500 bit/min | ~1 分钟（注意死时间和脉冲整形） |
-
-想明天当场演示出一条像样的随机字符串，要么有源，要么先演示 64–128 bit，
-要么提前让它在旁边攒着，你们聊别的。
-
-## 怎么验证做得对不对
-
-1. 间隔直方图应近似指数分布：大量短间隔、长尾；均值 ≈ 标准差。
-2. 每分钟计数应近似泊松：均值 ≈ 方差。
-3. 输出比特 0/1 比例接近 50%，无明显连串和自相关。
-4. 小样本只能查 gross 错误，证明不了加密强度。真要往加密靠，
-   标准框架是 NIST SP 800-90B：噪声源建模 + 健康测试（卡死/比例异常就停机）
-   + 条件化 + 喂给 CSPRNG/DRBG，而不是直接拿原始比特当密钥。
-
-## 现场排障（按症状对号入座）
-
-- **板子咔哒响、LED 闪，但串口一行数据都没有**：先查脉冲脚电平。
-  RadiationD/CAJOE 不同版本 VIN 输出方式不同，公开资料互相矛盾：有的版本是
-  开集电极输出、只负责拉低、需要上拉才能空闲为高；有的版本脉冲经过大串联电阻
-  输出，开内部上拉反而拉不低。程序默认 `PIN_MODE = INPUT`；没数据就把这一行
-  改成 `INPUT_PULLUP` 重新上传，两个必居其一。能用万用表量 VIN 空闲电压更好：
-  空闲接近 5V 用 INPUT，空闲明显低于 3V 用 INPUT_PULLUP。
-  其次检查：共地了没有、脉冲线是不是接在 D2、触发边沿是不是 FALLING。
-- **数据行数远多于咔哒声**：脉冲脚悬空拾噪，或边沿抖动。确认接线牢固、共地，
-  不要在通电时手摸脉冲线；仍多就把 `DEBOUNCE_US` 从 1000 提到 5000 再试。
-- **Python 报端口占用 / PermissionError**：同一个 COM 口只能被一个程序占。
-  关掉 Arduino IDE 的串口监视器再跑 Python。注意打开串口会让 Uno 自动复位一次，
-  这是正常的，复位后第一行 interval 为 0，脚本会自动跳过。
-- **Windows 上 `python3` 没反应或弹出应用商店**：改用 `py` 启动器：
-  `py -m pip install pyserial`，然后 `py geiger_trng.py --port COM3 --bits 128`。
-- **插上 Uno 没有 COM 口**：换一根确认能传数据的 USB-A 转 USB-B 线；
-  还没有就装 CH340 驱动（克隆板常见），正版 Uno 一般免驱。
-
-## 安全边界（演示和真用要分清）
-
-- 原始间隔 CSV 一旦保存，任何拿到 CSV 的人都能复现同一条"随机"字符串。
-  演示时随便存；真生成秘密时不能留原始日志。
-- 明天这个版本定位是好玩的真随机演示 + 统计实验。
-  不要直接拿它生成比特币助记词、真实密钥或重要密码。
-- 放射源按学校/当地规定存放和使用，别拆烟雾报警器之类的东西来取源，
-  本底 + 弱源足够演示。
-
-## 文件
-
-- `geiger_pulse_logger.ino` — Arduino/ESP32 脉冲时间戳记录，串口输出 CSV
-- `geiger_trng.py` — 间隔 → 比特 → hex/base64/密码；支持 CSV、串口直读、泊松模拟
-
-今晚无硬件先试模拟：
-
-```bash
-python3 geiger_trng.py --simulate-cpm 300 --bits 512 --condition sha256
+```text
+counter count-LED signal terminal ──► Arduino Uno A0
+counter GND (battery negative)    ──► Arduino Uno GND
 ```
 
-明天实测（串口号按实际改，Windows 是 COMx）：
+`analog_logger/analog_logger.ino` samples A0, registers a pulse when the
+signal crosses **0.9 V**, and re-arms below **0.45 V** (thresholds sit
+midway between noise and pulse, ~0.9 V of margin on both sides). Each
+pulse is printed over serial (115200) as:
 
-```bash
-pip install pyserial
-python3 geiger_trng.py --port COM3 --bits 512 --condition sha256 --save-csv pulses.csv
+```text
+seq,timestamp_us,interval_us
 ```
 
-## 参考
+`pulse_probe/pulse_probe.ino` is the diagnostic sketch kept from the
+debugging process.
 
-- HotBits 方法说明（间隔比较、交替比较方向）: http://web.stanford.edu/~mshanks/MichaelShanks/230.html
-- 间隔比较的无偏性与更高效提取: https://www.ciphergoth.org/crypto/unbiasing/
-- RadiationD 板 VIN 脉冲脚与接法: https://bluegrays.com/en/blog/geiger-counter-esp32
-- GQ GMC 串口协议（CPM/心跳 CPS，非逐脉冲时间戳）: https://www.iu2frl.it/wp-content/uploads/2022/03/GQ-RFC1201.txt
-- NIST SP 800-90B 熵源框架（噪声源/健康测试/条件化）: https://csrc.nist.gov/csrc/media/events/random-bit-generation-workshop-2012/documents/kelsey_800-90b.pdf
+## Extraction: why pairwise comparison
 
-## 只需要一块单片机，不需要焊接（前提是模块已组装好）
+Fixed-window counts follow a Poisson distribution; **intervals between
+pulses follow an exponential distribution**. The randomness is in the
+decay moments. Taking interval low bits, modulo, or comparing against a
+median all inherit bias from dead time, timer quantization, and count-rate
+drift, so we use the HotBits method (in use since 1996):
 
-路线 A 只用一块单片机：它负责记录每个脉冲的时间戳，电脑负责算随机数。
-买两款通常是二选一或备用，不需要同时接两块。
+- Take non-overlapping adjacent interval pairs (T1, T2), each used once
+- T1 < T2 → bit 1; T1 > T2 → bit 0; equal → discarded
+- Alternate the comparison direction per bit to cancel systematic drift
 
-不需要焊接的条件：盖革模块是已组装好的成品板、带排针，
-用杜邦线插接三根线即可。如果买的是未组装的套件（散件 PCB + 元件），
-那才需要焊接——明天到现场前先问清这一点。
+For i.i.d. intervals the output bit is exactly fair **without knowing the
+count rate λ**. The cost is speed: two intervals per bit, so
+bit rate ≈ CPM / 2. With uranium-glazed porcelain near the tube the
+counter reads ~500–600 CPM → ~250–300 raw bits/minute.
 
-现场工具清单：
+After collecting enough raw bits, optional SHA-256 conditioning
+(entropy concentration, not creation): 512 raw bits → 256-bit output,
+rendered as hex / base64 / password string.
 
-- 笔记本电脑（提前装好 Arduino IDE 和 Python，见下）
-- USB 数据线（注意别带成只能充电的线；接口按单片机是 Type-C 还是 Micro-USB）
-- 杜邦线几根（母对母或母对公，按板子排针形态）
-- 面包板（可选，排针形态对不上时救急）
-- 万用表（可选，确认脉冲脚电压用；没有也能靠型号查原理图）
+## Run it
 
-## 电脑部署（今晚先装好，明天只管接线）
+1. Wire as above. Upload `analog_logger/analog_logger.ino` to the Uno.
+2. Serial monitor at 115200: with the source near, expect ~10 lines/sec
+   at ~600 CPM, intervals irregular; source removed, a few lines per
+   minute at background. Line rate should track the counter's own CPM
+   display (the logger's 10 ms dead time drops ~8% at 500–600 CPM —
+   that gap is expected, not missing pulses).
+3. Close the serial monitor (only one program can hold the port), then:
 
-1. 装 Arduino IDE 2.x。如果单片机是 ESP32，在 IDE 的开发板管理器里装 esp32 核心；
-   Arduino Uno/Nano 自带支持，不用装。
-2. 装 Python 3，然后 `pip install pyserial`。
-3. 驱动：很多国产板用 CH340 或 CP2102 串口芯片，Windows 插上没反应时装对应驱动。
-4. 把本项目文件夹拷到电脑上（或从 Git 仓库 clone），明天打开
-   `geiger_pulse_logger.ino`，选对开发板和串口，点上传即可。
+```bash
+py geiger_trng.py --port COM3 --bits 512 --condition sha256 --save-csv pulses.csv
+```
 
-## 问同学的话术（直接复制发送）
+Collection stops automatically once enough raw bits are gathered
+(~2 minutes at 600 CPM for 512 bits).
 
-> 明天做那个盖革计数器随机数，我先确认几个硬件细节，好把程序提前准备对：
-> 1. 计数器是裸模块（蓝板+玻璃管那种）还是成品手持机？型号是什么？方便拍张正反面照片吗？
-> 2. 模块是已经组装好的，还是散件套件需要焊接？
-> 3. 板上有没有标 VIN / INT / OUT / PULSE 的脉冲输出脚？
-> 4. 你买的两款单片机分别是什么型号？也拍一下板子照片。
-> 5. 现场有没有杜邦线、面包板、USB 数据线？线是 Type-C 还是 Micro-USB？
-> 6. 有放射源吗，还是只测本底？大概计数率多少 CPM？
-> 7. 你说的 USB 导 CSV，是每个脉冲一行，还是每秒/每分钟一个计数？能发个样例文件吗？
+## Validation
 
-## 开源说明
+- Interval histogram ≈ exponential (many short intervals, long tail);
+  mean ≈ standard deviation
+- Per-minute counts ≈ Poisson; mean ≈ variance
+- Output bits ≈ 50/50, no obvious runs or autocorrelation
+- Removing the source drops the rate back to background — the
+  discriminating test that the signal is decay, not noise
 
-代码为演示/教育用途。发布前请确认许可证（建议 MIT）和仓库名，
-并注意不要把真实生成的随机字符串或原始脉冲日志提交进仓库。
+Small samples only catch gross errors; they do not prove cryptographic
+strength. A serious entropy source needs NIST SP 800-90B noise-source
+modeling and health tests. This project deliberately stops at demo grade.
+
+## A note on the CSV
+
+`pulses.csv` is the complete entropy record: anyone holding it can rerun
+the same extraction and reproduce the generated string exactly. Demo
+CSVs are committed here as evidence the pipeline ran on real decay data;
+never commit (or share) a CSV whose output you actually use as a secret.
+
+## Safety
+
+Only uranium-238 glazed porcelain was used as a source — no thorium
+powder, no bare Am-241. The tube circuit runs at ~400 V; do not touch
+the tube clips or boost section while powered, and note capacitors can
+stay charged after switch-off.
