@@ -1,4 +1,8 @@
-# Geiger Counter True Random Number Generator （盖革计数器真随机数）
+[English](README.md) · [中文](README.zh-CN.md)
+
+# Geiger Counter True Random Number Generator
+
+Full debugging retrospective: [How we actually got this working](docs/debugging-retrospective.md) · [中文版](docs/debugging-retrospective.zh-CN.md)
 
 A true-random demo built from radioactive decay: pulse intervals from a
 Geiger counter, extracted into fair bits with the classic HotBits method.
